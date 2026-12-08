@@ -1,0 +1,22 @@
+# k3s ships Traefik as its ingress controller; it proxies WebSockets with no
+# extra settings. TLS via cert-manager is optional (annotation below).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: chat
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+    # cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: chat.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: chat-gateway, port: { name: http } }
+  # tls:
+  #   - hosts: [chat.example.com]
+  #     secretName: chat-tls

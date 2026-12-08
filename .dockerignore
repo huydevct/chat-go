@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+!.env.example
+bin
+storage/logs
+storage/framework
+node_modules
+docs
+deploy
+*.md

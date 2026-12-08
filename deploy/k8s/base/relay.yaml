@@ -1,0 +1,31 @@
+# outbox:relay. Two replicas: one holds the Postgres advisory lock and
+# relays, the other waits as a hot standby (outbox.RelayOnce).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chat-relay
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: chat-relay }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: chat-relay, chat-go/metrics: "true" }
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: relay
+          image: chat-go
+          args: ["outbox:relay"]
+          ports: [{ name: metrics, containerPort: 9100 }]
+          envFrom:
+            - configMapRef: { name: chat-config }
+            - secretRef: { name: chat-secrets }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }

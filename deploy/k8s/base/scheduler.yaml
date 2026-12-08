@@ -1,0 +1,32 @@
+# Laravel's scheduler (commands/schedule.go: outbox:prune hourly).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: chat-scheduler
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+          containers:
+            - name: schedule
+              image: chat-go
+              args: ["schedule:run"]
+              envFrom:
+                - configMapRef: { name: chat-config }
+                - secretRef: { name: chat-secrets }
+              resources:
+                requests: { cpu: 50m, memory: 64Mi }
+                limits: { memory: 256Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }

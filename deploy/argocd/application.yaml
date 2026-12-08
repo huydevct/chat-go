@@ -1,0 +1,33 @@
+# Argo CD Application: syncs deploy/k8s/overlays/k3s from Git. Migrations run
+# first as a PreSync hook (chat-migrate Job). Apply with:
+#   kubectl apply -n argocd -f deploy/argocd/application.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: chat-go
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/huydevct/chat-go.git
+    targetRevision: main
+    path: deploy/k8s/overlays/k3s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: chat
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff: { duration: 10s, factor: 2, maxDuration: 3m }
+  ignoreDifferences:
+    # HPA owns the gateway's replica count.
+    - group: apps
+      kind: Deployment
+      name: chat-gateway
+      jsonPointers: [/spec/replicas]

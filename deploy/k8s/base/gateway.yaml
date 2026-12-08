@@ -1,0 +1,116 @@
+# Gateway nodes: HTTP API + WebSocket. A Deployment, not a StatefulSet: a
+# node's identity is only its pod name (NODE_ID), used as its routing key in
+# Valkey, and a new pod name is fine (ADR-3, docs/deployment-kubernetes.md).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chat-gateway
+spec:
+  replicas: 3
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: { app.kubernetes.io/name: chat-gateway }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: chat-gateway, chat-go/metrics: "true" }
+    spec:
+      # SIGTERM → the hub asks clients to reconnect elsewhere, spread over
+      # WS_DRAIN_WINDOW; Laravel then waits SERVER_SHUTDOWN_TIMEOUT for the
+      # sockets to close. This must outlast both.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app.kubernetes.io/name: chat-gateway }
+      containers:
+        - name: gateway
+          image: chat-go
+          args: ["serve", "--host=0.0.0.0", "--port=8000"]
+          ports:
+            - { name: http, containerPort: 8000 }
+            - { name: metrics, containerPort: 9100 }
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          envFrom:
+            - configMapRef: { name: chat-config }
+            - secretRef: { name: chat-secrets }
+          readinessProbe:
+            httpGet: { path: /up, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /up, port: http }
+            periodSeconds: 10
+            failureThreshold: 6
+          lifecycle:
+            # Let the Service drop this pod from its endpoints before the
+            # drain starts, so reconnecting clients land on other nodes...
+            preStop:
+              sleep: { seconds: 3 }
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 3Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: storage, mountPath: /app/storage }
+      volumes:
+        - name: storage
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chat-gateway
+spec:
+  selector: { app.kubernetes.io/name: chat-gateway }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: chat-gateway
+spec:
+  # Voluntary disruptions (node drains) take one gateway at a time, so only
+  # one node's clients reconnect at once.
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: chat-gateway }
+---
+# Scales on open connections per pod (needs prometheus-adapter exposing
+# chat_ws_connections as a pods metric, see docs) and on CPU as a fallback.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: chat-gateway
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: chat-gateway }
+  minReplicas: 3
+  maxReplicas: 12
+  metrics:
+    - type: Pods
+      pods:
+        metric: { name: chat_ws_connections }
+        target: { type: AverageValue, averageValue: "25000" }
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 65 }
+  behavior:
+    # Scaling down drains a node's sockets onto the others: do it slowly.
+    scaleDown:
+      stabilizationWindowSeconds: 600
+      policies: [{ type: Pods, value: 1, periodSeconds: 300 }]
+    scaleUp:
+      policies: [{ type: Percent, value: 100, periodSeconds: 60 }]

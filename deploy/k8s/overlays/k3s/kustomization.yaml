@@ -1,0 +1,62 @@
+# Single k3s cluster (one or a few nodes): app + in-cluster Postgres, Valkey,
+# Redpanda + Traefik ingress. Optional: Cloudflare Tunnel instead of (or in
+# front of) Traefik, and monitoring if kube-prometheus-stack is installed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: chat
+resources:
+  - ../../base
+  - ../../infra
+components:
+  - ../../components/ingress-traefik
+  # - ../../components/cloudflared
+  # - ../../components/monitoring
+secretGenerator:
+  # Dev/staging convenience only; production uses Sealed/External Secrets.
+  - name: chat-infra
+    literals:
+      - POSTGRES_PASSWORD=change-me-k3s
+generatorOptions:
+  disableNameSuffixHash: true
+patches:
+  # Small cluster: fewer replicas, smaller requests.
+  - target: { kind: Deployment, name: chat-gateway }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests
+        value: { cpu: 200m, memory: 256Mi }
+  - target: { kind: HorizontalPodAutoscaler, name: chat-gateway }
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 2
+      - op: replace
+        path: /spec/maxReplicas
+        value: 4
+      - op: remove
+        path: /spec/metrics/0
+  - target: { kind: Deployment, name: chat-fanout }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target: { kind: Deployment, name: chat-worker }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target: { kind: ConfigMap, name: chat-config }
+    patch: |-
+      - op: replace
+        path: /data/APP_URL
+        value: https://chat.example.com
+      - op: replace
+        path: /data/DB_MAX_CONNECTIONS
+        value: "20"
+images:
+  - name: chat-go
+    newName: ghcr.io/huydevct/chat-go
+    newTag: latest

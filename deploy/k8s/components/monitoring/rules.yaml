@@ -1,0 +1,135 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: chat-go
+  labels: { release: kube-prometheus-stack }
+spec:
+  groups:
+    - name: chat-slo-recording
+      rules:
+        - record: chat:delivery_slow_ratio:rate5m
+          expr: |
+            1 - (
+              sum(rate(chat_message_delivery_latency_seconds_bucket{le="0.25"}[5m]))
+              /
+              clamp_min(sum(rate(chat_message_delivery_latency_seconds_count[5m])), 1e-9)
+            )
+        - record: chat:send_error_ratio:rate5m
+          expr: |
+            sum(rate(chat_send_errors_total{code="internal"}[5m]))
+            /
+            clamp_min(
+              sum(rate(chat_messages_stored_total[5m])) + sum(rate(chat_messages_duplicate_total[5m]))
+              + sum(rate(chat_send_errors_total{code="internal"}[5m])),
+              1e-9)
+        - record: chat:delivery_slow_ratio:rate30m
+          expr: |
+            1 - (
+              sum(rate(chat_message_delivery_latency_seconds_bucket{le="0.25"}[30m]))
+              /
+              clamp_min(sum(rate(chat_message_delivery_latency_seconds_count[30m])), 1e-9)
+            )
+        - record: chat:send_error_ratio:rate30m
+          expr: |
+            sum(rate(chat_send_errors_total{code="internal"}[30m]))
+            /
+            clamp_min(
+              sum(rate(chat_messages_stored_total[30m])) + sum(rate(chat_messages_duplicate_total[30m]))
+              + sum(rate(chat_send_errors_total{code="internal"}[30m])),
+              1e-9)
+        - record: chat:delivery_slow_ratio:rate1h
+          expr: |
+            1 - (
+              sum(rate(chat_message_delivery_latency_seconds_bucket{le="0.25"}[1h]))
+              /
+              clamp_min(sum(rate(chat_message_delivery_latency_seconds_count[1h])), 1e-9)
+            )
+        - record: chat:send_error_ratio:rate1h
+          expr: |
+            sum(rate(chat_send_errors_total{code="internal"}[1h]))
+            /
+            clamp_min(
+              sum(rate(chat_messages_stored_total[1h])) + sum(rate(chat_messages_duplicate_total[1h]))
+              + sum(rate(chat_send_errors_total{code="internal"}[1h])),
+              1e-9)
+        - record: chat:delivery_slow_ratio:rate6h
+          expr: |
+            1 - (
+              sum(rate(chat_message_delivery_latency_seconds_bucket{le="0.25"}[6h]))
+              /
+              clamp_min(sum(rate(chat_message_delivery_latency_seconds_count[6h])), 1e-9)
+            )
+        - record: chat:send_error_ratio:rate6h
+          expr: |
+            sum(rate(chat_send_errors_total{code="internal"}[6h]))
+            /
+            clamp_min(
+              sum(rate(chat_messages_stored_total[6h])) + sum(rate(chat_messages_duplicate_total[6h]))
+              + sum(rate(chat_send_errors_total{code="internal"}[6h])),
+              1e-9)
+    - name: chat-slo-alerts
+      rules:
+        # SLO 1 — delivery latency: 99% of messages reach an online recipient's
+        # socket within 250 ms of being stored (error budget 1% / 30 days).
+        # Multi-window, multi-burn-rate alerts (Google SRE workbook, ch. 5).
+        - alert: ChatDeliveryLatencyBudgetBurnFast
+          expr: chat:delivery_slow_ratio:rate1h > (14.4 * 0.01) and chat:delivery_slow_ratio:rate5m > (14.4 * 0.01)
+          for: 2m
+          labels: { severity: page, slo: delivery-latency }
+          annotations:
+            summary: Delivery latency is burning its 30-day error budget 14x too fast (2% of budget per hour).
+            runbook: docs/runbooks/delivery-latency.md
+        - alert: ChatDeliveryLatencyBudgetBurnSlow
+          expr: chat:delivery_slow_ratio:rate6h > (6 * 0.01) and chat:delivery_slow_ratio:rate30m > (6 * 0.01)
+          for: 15m
+          labels: { severity: ticket, slo: delivery-latency }
+          annotations:
+            summary: Delivery latency is burning its error budget 6x too fast.
+            runbook: docs/runbooks/delivery-latency.md
+        # SLO 2 — send success: 99.9% of sends are stored (not failed with an
+        # internal error).
+        - alert: ChatSendErrorBudgetBurnFast
+          expr: chat:send_error_ratio:rate1h > (14.4 * 0.001) and chat:send_error_ratio:rate5m > (14.4 * 0.001)
+          for: 2m
+          labels: { severity: page, slo: send-success }
+          annotations:
+            summary: Sends are failing fast enough to exhaust the 30-day budget in ~2 days.
+            runbook: docs/runbooks/send-errors.md
+        - alert: ChatSendErrorBudgetBurnSlow
+          expr: chat:send_error_ratio:rate6h > (6 * 0.001) and chat:send_error_ratio:rate30m > (6 * 0.001)
+          for: 15m
+          labels: { severity: ticket, slo: send-success }
+          annotations:
+            summary: Sends are failing faster than the error budget allows.
+            runbook: docs/runbooks/send-errors.md
+    - name: chat-pipeline
+      rules:
+        - alert: ChatOutboxLagging
+          expr: histogram_quantile(0.99, sum by (le) (rate(chat_outbox_lag_seconds_bucket[5m]))) > 2
+          for: 5m
+          labels: { severity: page }
+          annotations:
+            summary: Messages wait more than 2s in the outbox before being relayed (relay down or Kafka slow).
+            runbook: docs/runbooks/pipeline-lag.md
+        - alert: ChatFanoutBehind
+          expr: |
+            sum(rate(chat_outbox_published_total[5m])) - sum(rate(chat_fanout_events_total[5m])) > 50
+          for: 10m
+          labels: { severity: page }
+          annotations:
+            summary: fanout:work handles fewer events than the relay publishes; consumer lag is growing.
+            runbook: docs/runbooks/pipeline-lag.md
+        - alert: ChatSlowConsumerDisconnects
+          expr: sum(rate(chat_ws_disconnects_total{reason="slow_consumer"}[5m])) > 5
+          for: 10m
+          labels: { severity: ticket }
+          annotations:
+            summary: Gateways are dropping slow clients (send buffer full) at an unusual rate.
+            runbook: docs/runbooks/gateway.md
+        - alert: ChatNoGatewayConnections
+          expr: sum(chat_ws_connections) == 0
+          for: 5m
+          labels: { severity: page }
+          annotations:
+            summary: No WebSocket connection on any gateway.
+            runbook: docs/runbooks/gateway.md

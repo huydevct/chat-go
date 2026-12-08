@@ -1,0 +1,27 @@
+# Production: managed Postgres/Valkey/Kafka outside the cluster (their URLs
+# are in chat-secrets / chat-config), Cloudflare Tunnel as the only way in,
+# Prometheus Operator monitoring with SLO alerts.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: chat
+resources:
+  - ../../base
+components:
+  - ../../components/cloudflared
+  - ../../components/monitoring
+patches:
+  - target: { kind: ConfigMap, name: chat-config }
+    patch: |-
+      - op: replace
+        path: /data/APP_URL
+        value: https://chat.example.com
+      - op: replace
+        path: /data/KAFKA_BROKERS
+        value: kafka-0.example.internal:9092,kafka-1.example.internal:9092,kafka-2.example.internal:9092
+      - op: replace
+        path: /data/KAFKA_REPLICAS
+        value: "3"
+images:
+  - name: chat-go
+    newName: ghcr.io/huydevct/chat-go
+    newTag: latest # CI pins the commit SHA here (kustomize edit set image)

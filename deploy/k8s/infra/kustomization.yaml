@@ -1,0 +1,10 @@
+# In-cluster Postgres, Valkey and Redpanda, single replica each, for k3s
+# (dev, staging, a homelab). In production use managed services or proper
+# operators (CloudNativePG, Redpanda operator), see docs/deployment-kubernetes.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: chat
+resources:
+  - postgres.yaml
+  - valkey.yaml
+  - redpanda.yaml

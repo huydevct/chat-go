@@ -1,0 +1,71 @@
+# Local infrastructure for chat-go. Host ports are shifted (+10) so they don't
+# collide with other projects' default Postgres/Valkey/Redpanda.
+name: chat-go
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: chat
+      POSTGRES_DB: chat
+    command: ["postgres", "-c", "max_connections=300", "-c", "shared_buffers=256MB"]
+    ports: ["5442:5432"]
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat"]
+      interval: 3s
+      retries: 20
+
+  valkey:
+    image: valkey/valkey:9-alpine
+    ports: ["6390:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  redpanda:
+    image: redpandadata/redpanda:v25.3.1
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19192
+      - --advertise-kafka-addr=internal://redpanda:9092,external://127.0.0.1:19192
+    ports: ["19192:19192"]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 5s
+      retries: 30
+
+  prometheus:
+    image: prom/prometheus:v3.7.3
+    profiles: [observability]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--web.enable-remote-write-receiver"]
+    volumes: ["./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "./deploy/prometheus/rules.yml:/etc/prometheus/rules.yml:ro"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["9095:9090"]
+
+  tempo:
+    image: grafana/tempo:2.9.0
+    profiles: [observability]
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes: ["./deploy/tempo/tempo.yaml:/etc/tempo.yaml:ro"]
+    ports: ["4318:4318", "3200:3200"]
+
+  grafana:
+    image: grafana/grafana:12.2.1
+    profiles: [observability]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3005:3000"]
+
+volumes:
+  pgdata:

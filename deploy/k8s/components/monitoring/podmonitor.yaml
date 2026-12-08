@@ -1,0 +1,11 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: chat-go
+  labels: { release: kube-prometheus-stack }
+spec:
+  selector:
+    matchLabels: { chat-go/metrics: "true" }
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 15s

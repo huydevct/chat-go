@@ -1,0 +1,6 @@
+# Needs the Prometheus Operator CRDs (kube-prometheus-stack).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - podmonitor.yaml
+  - rules.yaml

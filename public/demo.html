@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chat-go demo</title>
+<style>
+  :root { color-scheme: light dark; --b: #8884; font: 15px/1.4 system-ui, sans-serif; }
+  body { margin: 0; display: grid; grid-template-columns: 260px 1fr; height: 100vh; }
+  aside { border-right: 1px solid var(--b); padding: 12px; overflow: auto; }
+  main { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; }
+  header, form.send { padding: 10px 12px; border-bottom: 1px solid var(--b); }
+  form.send { border-top: 1px solid var(--b); border-bottom: 0; display: flex; gap: 8px; }
+  #log { overflow: auto; padding: 12px; }
+  .m { margin: 4px 0; } .m small { opacity: .6; } .sys { opacity: .7; font-style: italic; }
+  .conv { display: block; width: 100%; text-align: left; margin: 2px 0; padding: 6px; border: 1px solid var(--b); border-radius: 6px; background: none; color: inherit; cursor: pointer; }
+  .conv.on { outline: 2px solid #4a8; } .unread { float: right; font-weight: bold; }
+  input, button { font: inherit; padding: 6px 8px; } input { box-sizing: border-box; width: 100%; margin: 3px 0; }
+  form.send input { flex: 1; margin: 0; }
+  #status { font-size: 12px; opacity: .75; }
+</style>
+</head>
+<body>
+<aside>
+  <div id="auth">
+    <h3>chat-go</h3>
+    <input id="name" placeholder="Tên (chỉ khi đăng ký)">
+    <input id="email" placeholder="Email">
+    <input id="password" type="password" placeholder="Mật khẩu (≥ 8 ký tự)">
+    <button id="login">Đăng nhập</button> <button id="register">Đăng ký</button>
+  </div>
+  <div id="app" hidden>
+    <p>Xin chào <b id="me"></b> <small id="myid"></small></p>
+    <input id="peer" placeholder="user id để nhắn 1–1"><button id="dm">Nhắn 1–1</button>
+    <input id="title" placeholder="Tên nhóm"><input id="members" placeholder="user id, phân cách bằng dấu phẩy">
+    <button id="group">Tạo nhóm</button>
+    <h4>Hội thoại</h4>
+    <div id="convs"></div>
+  </div>
+</aside>
+<main>
+  <header><b id="ctitle">—</b> <span id="status">chưa kết nối</span> <span id="typing"></span></header>
+  <div id="log"></div>
+  <form class="send" id="send"><input id="body" placeholder="Nhập tin nhắn…" autocomplete="off" disabled><button disabled>Gửi</button></form>
+</main>
+<script>
+// A minimal client that follows docs/protocol.md: per-conversation last seq,
+// drop duplicates, sync on gaps, replay unacknowledged sends after reconnect.
+const $ = id => document.getElementById(id);
+const state = { token: null, user: null, ws: null, last: {}, msgs: {}, pending: {}, current: null, convs: [], attempt: 0, syncing: false, again: false };
+
+async function api(method, path, body) {
+  const res = await fetch('/api' + path, {
+    method, headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(state.token && { Authorization: 'Bearer ' + state.token }) },
+    body: body && JSON.stringify(body),
+  });
+  const data = res.status === 204 ? {} : await res.json();
+  if (!res.ok) throw new Error(data.message || res.statusText);
+  return data;
+}
+
+async function signIn(path, body) {
+  try {
+    const data = await api('POST', path, body);
+    state.token = data.tokens.access_token; state.user = data.user;
+    $('auth').hidden = true; $('app').hidden = false;
+    $('me').textContent = data.user.name; $('myid').textContent = '(id ' + data.user.id + ')';
+    await loadConversations(); connect();
+  } catch (e) { alert(e.message); }
+}
+$('login').onclick = () => signIn('/auth/login', { email: $('email').value, password: $('password').value });
+$('register').onclick = () => signIn('/auth/register', { name: $('name').value, email: $('email').value, password: $('password').value, password_confirmation: $('password').value });
+
+async function loadConversations() {
+  state.convs = (await api('GET', '/conversations')).conversations;
+  $('convs').innerHTML = '';
+  for (const c of state.convs) {
+    const b = document.createElement('button');
+    b.className = 'conv' + (c.id === state.current ? ' on' : '');
+    b.innerHTML = `#${c.id} ${c.title || 'Tin nhắn 1–1'} <span class="unread">${c.unread_count || ''}</span>`;
+    b.onclick = () => open(c.id);
+    $('convs').append(b);
+  }
+}
+$('dm').onclick = async () => { try { const c = await api('POST', '/conversations', { kind: 'direct', user_id: +$('peer').value }); await loadConversations(); open(c.id); } catch (e) { alert(e.message); } };
+$('group').onclick = async () => {
+  try {
+    const ids = $('members').value.split(',').map(s => +s.trim()).filter(Boolean);
+    const c = await api('POST', '/conversations', { kind: 'group', title: $('title').value, member_ids: ids });
+    await loadConversations(); open(c.id);
+  } catch (e) { alert(e.message); }
+};
+
+function open(id) {
+  state.current = id;
+  const c = state.convs.find(c => c.id === id);
+  $('ctitle').textContent = '#' + id + ' ' + (c?.title || 'Tin nhắn 1–1');
+  $('body').disabled = $('send').querySelector('button').disabled = false;
+  render(); markRead(); loadConversations();
+}
+
+function render() {
+  const log = $('log'); log.innerHTML = '';
+  for (const m of state.msgs[state.current] || []) {
+    const d = document.createElement('div');
+    d.className = 'm' + (m.kind === 'system' ? ' sys' : '');
+    const who = m.kind === 'system' ? '' : (m.sender_id === state.user.id ? 'tôi' : 'user ' + m.sender_id) + ': ';
+    d.innerHTML = `<small>#${m.seq} ${new Date(m.created_at).toLocaleTimeString()}</small> `;
+    d.append(who + m.body);
+    log.append(d);
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+// The ordering rule (chatclient.Session.append): next seq only.
+function append(m, fromSync) {
+  const last = state.last[m.conversation_id] || 0;
+  if (m.seq <= last) return;
+  if (m.seq > last + 1 && !fromSync) return sync();
+  state.last[m.conversation_id] = m.seq;
+  (state.msgs[m.conversation_id] ||= []).push(m);
+  send({ type: 'ack', conversation_id: m.conversation_id, seq: m.seq });
+  if (m.conversation_id === state.current) { render(); markRead(); } else loadConversations();
+}
+
+function markRead() {
+  const seq = state.last[state.current];
+  if (seq) send({ type: 'read', conversation_id: state.current, seq });
+}
+
+function sync() {
+  if (state.syncing) { state.again = true; return; }
+  state.syncing = true;
+  const cursors = Object.fromEntries(Object.entries(state.last).map(([k, v]) => [k, v]));
+  send({ type: 'sync', cursors });
+}
+
+function send(frame) { if (state.ws?.readyState === 1) state.ws.send(JSON.stringify(frame)); }
+
+function connect() {
+  const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(state.token));
+  state.ws = ws; state.syncing = false; state.again = false;
+  let retryAfter = 0;
+  ws.onmessage = ev => {
+    const f = JSON.parse(ev.data);
+    switch (f.type) {
+      case 'hello':
+        state.attempt = 0; $('status').textContent = '● node ' + f.node;
+        sync(); Object.values(state.pending).forEach(send); break;
+      case 'sent': delete state.pending[f.client_msg_id]; append(f.message, false); break;
+      case 'message': append(f.message, false); break;
+      case 'new_messages': if (f.seq > (state.last[f.conversation_id] || 0)) sync(); break;
+      case 'sync_batch': for (const m of f.delta.messages) append(m, true); if (f.delta.has_more) state.again = true; break;
+      case 'sync_done': state.syncing = false; if (state.again) { state.again = false; sync(); } break;
+      case 'receipt': if (f.conversation_id === state.current && f.receipt.user_id !== state.user.id)
+        $('status').textContent = `● user ${f.receipt.user_id}: nhận ≤ ${f.receipt.last_delivered_seq}, đọc ≤ ${f.receipt.last_read_seq}`; break;
+      case 'typing': if (f.conversation_id === state.current) { $('typing').textContent = `user ${f.user_id} đang gõ…`; setTimeout(() => $('typing').textContent = '', 2000); } break;
+      case 'reconnect': retryAfter = f.retry_after_ms; break;
+      case 'error': if (!['internal', 'rate_limited'].includes(f.code)) { delete state.pending[f.client_msg_id]; alert(f.code + ': ' + f.error); } break;
+    }
+  };
+  ws.onclose = () => {
+    $('status').textContent = '○ mất kết nối, đang thử lại…';
+    const backoff = Math.random() * Math.min(100 * 2 ** state.attempt++, 5000);
+    setTimeout(connect, retryAfter || backoff);
+  };
+}
+
+$('send').onsubmit = e => {
+  e.preventDefault();
+  const body = $('body').value.trim();
+  if (!body || !state.current) return;
+  const frame = { type: 'send', conversation_id: state.current, client_msg_id: crypto.randomUUID(), body };
+  state.pending[frame.client_msg_id] = frame;
+  send(frame); $('body').value = '';
+};
+let lastTyping = 0;
+$('body').oninput = () => { if (Date.now() - lastTyping > 2000) { lastTyping = Date.now(); send({ type: 'typing', conversation_id: state.current }); } };
+</script>
+</body>
+</html>

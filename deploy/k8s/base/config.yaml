@@ -1,0 +1,43 @@
+# Non-secret settings shared by every role. Secrets (APP_KEY, JWT_SECRET,
+# DATABASE_URL, REDIS_URL) live in the chat-secrets Secret: see
+# secret.example.yaml and docs/deployment-kubernetes.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chat-config
+data:
+  APP_NAME: chat-go
+  APP_ENV: production
+  APP_DEBUG: "false"
+  APP_URL: https://chat.example.com
+  LOG_CHANNEL: stderr
+  LOG_LEVEL: info
+  SESSION_DRIVER: database
+  CACHE_STORE: redis
+  QUEUE_CONNECTION: redis
+  BROADCAST_CONNECTION: discard
+  REDIS_DB: "0"
+  REDIS_CACHE_DB: "1"
+  DB_MAX_CONNECTIONS: "40"
+  SERVER_MAX_CONNECTIONS: "50000"
+  SERVER_SHUTDOWN_TIMEOUT: "30"
+  # Pod network of the cluster (k3s default) and Cloudflare/Traefik in front.
+  TRUSTED_PROXIES: "10.42.0.0/16"
+  METRICS_ADDR: ":9100"
+  JWT_ACCESS_TTL: 15m
+  JWT_REFRESH_TTL: 720h
+  WS_ALLOWED_ORIGINS: chat.example.com
+  WS_SEND_BUFFER: "256"
+  WS_SEND_RATE: "20"
+  WS_SEND_BURST: "40"
+  WS_DRAIN_WINDOW: 10s
+  RECEIPT_FANOUT_LIMIT: "100"
+  AUTH_THROTTLE_PER_MINUTE: "20"
+  FANOUT_DRIVER: kafka
+  FANOUT_BIG_GROUP: "500"
+  PUSH_DELAY: 5s
+  KAFKA_BROKERS: redpanda:9092
+  KAFKA_TOPIC: chat.messages
+  KAFKA_GROUP: fanout
+  KAFKA_PARTITIONS: "12"
+  KAFKA_REPLICAS: "1"

@@ -1,0 +1,50 @@
+# Cloudflare Tunnel: the cluster dials out to Cloudflare, so no public IP,
+# load balancer or open port is needed. The tunnel is remotely managed: its
+# public hostname (chat.example.com → http://chat-gateway.chat.svc.cluster.local)
+# is set in the Cloudflare dashboard, and the pods only need its token:
+#   kubectl -n chat create secret generic cloudflared --from-literal=TUNNEL_TOKEN=...
+# See docs/deployment-cloudflare.md.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: cloudflared }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: cloudflared }
+    spec:
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2025.11.1
+          args: ["tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "run"]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom: { secretKeyRef: { name: cloudflared, key: TUNNEL_TOKEN } }
+          livenessProbe:
+            httpGet: { path: /ready, port: 2000 }
+            failureThreshold: 3
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+---
+# cloudflared reaches the gateways from inside the namespace, which
+# allow-same-namespace already permits; this documents the dependency.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-cloudflared-to-gateway
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: chat-gateway }
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: cloudflared } } }]
+      ports: [{ port: 8000 }]
